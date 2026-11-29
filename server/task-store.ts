@@ -2,58 +2,107 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { monthDaySchema, requestDates } from "../shared/task-date.ts";
 
-const storedTask = z.looseObject({ id: z.string(), title: z.string(), done: z.boolean() });
+const storedSubtask = z.looseObject({
+  id: z.string(),
+  title: z.string(),
+  done: z.boolean(),
+});
+const storedTask = storedSubtask.extend({
+  subtasks: z.array(storedSubtask).optional(),
+  time: monthDaySchema.optional(),
+});
 const taskList = z.array(storedTask);
-type Task = z.infer<typeof storedTask>;
-type TaskChanges = Partial<Pick<Task, "title" | "done">>;
+const completionRecord = z.object({
+  id: z.string(),
+  title: z.string(),
+  parentTitle: z.string().optional(),
+  time: monthDaySchema.optional(),
+  completedOn: z.iso.date().optional(),
+});
+const storedState = z.object({ tasks: taskList, completionHistory: z.array(completionRecord) });
+type StoredState = z.infer<typeof storedState>;
+export type Task = z.infer<typeof storedTask>;
+type TaskChanges = Partial<Pick<Task, "title" | "done" | "time" | "subtasks">>;
 
 export interface TaskStore {
   list(): Task[];
-  create(title: string): Task;
+  completionHistory(): StoredState["completionHistory"];
+  replaceAll(tasks: Task[]): void;
+  create(title: string, id?: string, time?: string): Task;
   update(id: string, changes: TaskChanges): Task | undefined;
   remove(id: string): boolean;
 }
 
+function completedTasks(tasks: Task[]) {
+  return tasks.flatMap(({ id, title, time, done, subtasks }) => [
+    ...(done ? [{ id, title, time }] : []),
+    ...(subtasks ?? [])
+      .filter((subtask) => subtask.done)
+      .map((subtask) => ({ id: subtask.id, title: subtask.title, parentTitle: title, time })),
+  ]);
+}
+
 export function createJsonTaskStore(filename: string): TaskStore {
-  function list(): Task[] {
-    if (!existsSync(filename)) return [];
-    return taskList.parse(JSON.parse(readFileSync(filename, "utf8")));
+  function load(): StoredState {
+    if (!existsSync(filename)) return { tasks: [], completionHistory: [] };
+    const raw: unknown = JSON.parse(readFileSync(filename, "utf8"));
+    if (!Array.isArray(raw)) return storedState.parse(raw);
+
+    // 旧清单只有完成状态，保留已有完成项的记录。
+    const tasks = taskList.parse(raw);
+    return { tasks, completionHistory: completedTasks(tasks) };
   }
 
-  // 同一服务进程内同步完成读写；替换文件前，原清单始终完整可读。
-  function save(tasks: Task[]) {
+  // 清单和完成记录在同一次文件替换中写入。
+  function save(previous: StoredState, tasks: Task[]) {
+    const previouslyDone = new Set(completedTasks(previous.tasks).map(({ id }) => id));
+    const completedOn = requestDates(new Date()).date;
+    const newlyCompleted = completedTasks(tasks)
+      .filter(({ id }) => !previouslyDone.has(id))
+      .map((task) => ({ ...task, completedOn }));
+    const next = { tasks, completionHistory: previous.completionHistory.concat(newlyCompleted) };
     mkdirSync(dirname(filename), { recursive: true });
     const temporary = filename + ".tmp";
-    writeFileSync(temporary, JSON.stringify(tasks, null, 2) + "\n");
+    writeFileSync(temporary, JSON.stringify(next, null, 2) + "\n");
     renameSync(temporary, filename);
   }
 
   return {
-    list,
+    list: () => load().tasks,
+    completionHistory: () => load().completionHistory,
+    replaceAll: (tasks) => save(load(), tasks),
 
-    create(title) {
-      const task = { id: randomUUID(), title, done: false };
-      save([...list(), task]);
+    create(title, id = randomUUID(), time = requestDates(new Date()).today) {
+      const state = load();
+      // 调用者复用已有任务的 ID 时，返回原记录。
+      const existing = state.tasks.find((task) => task.id === id);
+      if (existing) return existing;
+      const task = { id, title, done: false, time };
+      save(state, [...state.tasks, task]);
       return task;
     },
 
     update(id, changes) {
-      const tasks = list();
-      const task = tasks.find((item) => item.id === id);
+      const state = load();
+      const task = state.tasks.find((item) => item.id === id);
       if (!task) return undefined;
 
-      Object.assign(task, changes);
-      save(tasks);
-      return task;
+      const updated = { ...task, ...changes };
+      save(
+        state,
+        state.tasks.map((item) => (item === task ? updated : item)),
+      );
+      return updated;
     },
 
     remove(id) {
-      const tasks = list();
-      const remaining = tasks.filter((task) => task.id !== id);
-      if (remaining.length === tasks.length) return false;
+      const state = load();
+      const remaining = state.tasks.filter((task) => task.id !== id);
+      if (remaining.length === state.tasks.length) return false;
 
-      save(remaining);
+      save(state, remaining);
       return true;
     },
   };

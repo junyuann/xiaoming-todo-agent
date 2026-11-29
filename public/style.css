@@ -13,6 +13,7 @@ p {
   margin: 0;
 }
 button,
+select,
 textarea {
   font: inherit;
 }
@@ -20,6 +21,7 @@ button {
   cursor: pointer;
 }
 button:focus-visible,
+select:focus-visible,
 textarea:focus-visible {
   outline: 2px solid #1643e7;
   outline-offset: 3px;
@@ -126,6 +128,22 @@ h1 {
   font-size: 12px;
   color: #637086;
 }
+.reply-status,
+.reply-progress {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.reply-progress {
+  color: #515c71;
+}
+.reply-progress summary {
+  cursor: pointer;
+}
+.reply-progress ol {
+  margin: 4px 0;
+  padding-inline-start: 24px;
+}
 .message div {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -135,6 +153,169 @@ h1 {
   background: white;
   border: 1px solid #e0e4ed;
   border-radius: 4px 16px 16px;
+}
+.task-row,
+.task-list-heading {
+  display: inline-block;
+  width: 100%;
+  vertical-align: top;
+  margin-block: 1px;
+  padding-inline: 6px;
+  border-radius: 5px;
+}
+.task-row-pending {
+  background-color: rgb(220 38 38 / 10%);
+}
+.task-row-done {
+  background-color: rgb(22 163 74 / 12%);
+}
+.task-list-heading .task-list-cell {
+  color: #515c71;
+  font-size: 0.875em;
+  font-weight: 600;
+}
+.task-list-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 3.4em;
+  align-items: baseline;
+  column-gap: 0.625em;
+}
+.task-list-columns.with-workload {
+  grid-template-columns: minmax(0, 1fr) 3.4em 3.4em;
+}
+.task-list-cell {
+  justify-self: center;
+}
+.task-priority-level,
+.task-workload-level {
+  display: inline-block;
+  min-inline-size: 2em;
+  padding-inline: 0.3em;
+  border-radius: 999px;
+  font-size: 0.85em;
+  font-weight: 600;
+  text-align: center;
+  color: #354b63;
+  background: #e4edf6;
+}
+.task-priority-level[data-level="中"] {
+  color: #754300;
+  background: #fff0cb;
+}
+.task-priority-level[data-level="高"] {
+  color: #941f32;
+  background: #fddde3;
+}
+.task-workload-level {
+  color: #1d5142;
+  background: #d9efe7;
+}
+.task-workload-level[data-level="中"] {
+  color: #644222;
+  background: #faead7;
+}
+.task-workload-level[data-level="大"] {
+  color: #583b75;
+  background: #eae1f4;
+}
+.chat-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-block-start: 7px;
+  vertical-align: top;
+}
+.chat-action {
+  min-block-size: 36px;
+  padding: 5px 11px;
+  border: 1px solid #c7d3f3;
+  border-radius: 9px;
+  background: #f2f5ff;
+  color: #2447a5;
+  font-size: 14px;
+  font-weight: 600;
+}
+.chat-action:hover:not(:disabled) {
+  background: #e7eeff;
+  border-color: #7f98e6;
+}
+.chat-action:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.priority-list {
+  display: inline-block;
+  width: 100%;
+  vertical-align: top;
+  white-space: normal;
+}
+.priority-list h2 {
+  margin: 0 0 0.45em;
+  font-size: 1em;
+}
+.priority-list ol {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.priority-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6em;
+  padding: 4px 7px;
+  border-radius: 5px;
+}
+.priority-list p {
+  margin-block-start: 0.5em;
+}
+.priority-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  margin-block-start: 8px;
+}
+.priority-edit label {
+  display: grid;
+  gap: 3px;
+  min-inline-size: 0;
+  font-size: 13px;
+  color: #515c71;
+}
+.priority-edit-task {
+  flex: 1 1 11rem;
+}
+.priority-edit select {
+  width: 100%;
+  min-block-size: 36px;
+  padding: 4px 7px;
+  border: 1px solid #cdd5e4;
+  border-radius: 7px;
+  background: white;
+  color: #192538;
+}
+.task-priority-number {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  min-inline-size: 1.55em;
+  min-block-size: 1.55em;
+  padding-inline: 0.15em;
+  border: 1px solid currentColor;
+  border-radius: 100vmax;
+  font-size: 0.85em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.subtask-done {
+  color: #13783d;
+  font-weight: 700;
+}
+.subtask-pending {
+  color: #b91c1c;
+  font-weight: 700;
 }
 .user {
   justify-self: end;
@@ -151,7 +332,7 @@ h1 {
 .compose {
   padding: 12px 0 max(18px, env(safe-area-inset-bottom));
 }
-form {
+.compose form {
   display: flex;
   align-items: flex-end;
   padding: 12px;
@@ -161,7 +342,7 @@ form {
   background: white;
   box-shadow: 0 4px 18px #1b305808;
 }
-form:focus-within {
+.compose form:focus-within {
   border-color: #526ed8;
 }
 textarea {

@@ -1,8 +1,12 @@
 import { Router } from "express";
 import { z } from "zod";
+import { monthDaySchema } from "../shared/task-date.ts";
 import type { TaskStore } from "./task-store.ts";
 
-const createTaskSchema = z.strictObject({ title: z.string().trim().min(1).max(200) });
+const createTaskSchema = z.strictObject({
+  title: z.string().trim().min(1).max(200),
+  time: monthDaySchema.optional(),
+});
 const updateTaskSchema = createTaskSchema
   .partial()
   .extend({ done: z.boolean().optional() })
@@ -20,15 +24,17 @@ export function taskRouter(tasks: TaskStore) {
   router.post("/", (req, res) => {
     const input = createTaskSchema.safeParse(req.body);
     if (!input.success) {
-      return res.status(400).json({ error: "请提供 1 至 200 个字符的任务标题。" });
+      return res.status(400).json({
+        error: "请提供 1 至 200 个字符的任务标题。若填写日期，请使用 7/29 这样的月/日格式。",
+      });
     }
-    res.status(201).json(tasks.create(input.data.title));
+    res.status(201).json(tasks.create(input.data.title, undefined, input.data.time));
   });
 
   router.patch("/:id", (req, res) => {
     const input = updateTaskSchema.safeParse(req.body);
     if (!input.success) {
-      return res.status(400).json({ error: "请提供有效的 title 或 done 字段。" });
+      return res.status(400).json({ error: "请提供有效的 title、done 或 time 字段。" });
     }
 
     const updated = tasks.update(req.params.id, input.data);

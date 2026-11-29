@@ -5,20 +5,25 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { ChatMessage } from "../shared/chat.ts";
+import { chatStreamContentType, type ChatMessage, type ReportProgress } from "../shared/chat.ts";
+import { requestReply } from "../src/chat-client.ts";
+import { requestDates } from "../shared/task-date.ts";
 import { createApp } from "./app.ts";
 import { createJsonTaskStore } from "./task-store.ts";
 
-async function startTestApp(t: TestContext) {
+async function startTestApp(
+  t: TestContext,
+  answer: string | ((reportProgress?: ReportProgress) => Promise<string>) = "收到",
+) {
   const directory = await mkdtemp(join(tmpdir(), "todo-agent-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filename = join(directory, "tasks.json");
   const conversations: ChatMessage[][] = [];
   const app = createApp({
     tasks: createJsonTaskStore(filename),
-    async reply(messages) {
+    async reply(messages, reportProgress) {
       conversations.push(messages);
-      return "收到";
+      return typeof answer === "function" ? answer(reportProgress) : answer;
     },
   });
 
@@ -39,7 +44,7 @@ async function startTestApp(t: TestContext) {
     };
   }
 
-  return { request, conversations, filename };
+  return { request, conversations, filename, chatUrl: `http://127.0.0.1:${port}/api/chat` };
 }
 
 test("任务 API 可以创建、列出、修改和删除任务", async (t) => {
@@ -47,21 +52,40 @@ test("任务 API 可以创建、列出、修改和删除任务", async (t) => {
   const collection = "/api/tasks";
   assert.deepEqual(await request("GET", collection), { status: 200, body: [] });
 
+  const before = requestDates(new Date()).today;
   const created = await request("POST", collection, { title: " 买牛奶 " });
   assert.equal(created.status, 201);
   const task = created.body;
   assert.equal(typeof task.id, "string");
-  assert.deepEqual(task, { id: task.id, title: "买牛奶", done: false });
+  assert.ok([before, requestDates(new Date()).today].includes(task.time));
+  assert.deepEqual(task, { id: task.id, title: "买牛奶", done: false, time: task.time });
 
   const item = collection + "/" + task.id;
   const completed = await request("PATCH", item, { done: true });
   assert.deepEqual(completed, { status: 200, body: { ...task, done: true } });
   const renamed = await request("PATCH", item, { title: "买面包" });
-  assert.deepEqual(renamed, { status: 200, body: { ...task, title: "买面包", done: true } });
+  assert.deepEqual(renamed, {
+    status: 200,
+    body: { ...task, title: "买面包", done: true },
+  });
   assert.deepEqual((await request("GET", collection)).body, [renamed.body]);
 
   assert.deepEqual(await request("DELETE", item), { status: 204, body: null });
   assert.deepEqual((await request("GET", collection)).body, []);
+});
+
+test("指定任务日期可保存、改期并重新读取，无效日期不会写入", async (t) => {
+  const { request, filename } = await startTestApp(t);
+  const path = "/api/tasks";
+  const created = await request("POST", path, { title: "学数学", time: "7/29" });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.time, "7/29");
+  const item = path + "/" + created.body.id;
+  const moved = await request("PATCH", item, { time: "8/1" });
+  assert.deepEqual(moved, { status: 200, body: { ...created.body, time: "8/1" } });
+  assert.equal((await request("POST", path, { title: "学物理", time: "4/31" })).status, 400);
+  assert.equal((await request("PATCH", item, { time: "13/1" })).status, 400);
+  assert.deepEqual(createJsonTaskStore(filename).list(), [moved.body]);
 });
 
 test("任务 API 拒绝无效输入并区分不存在的任务", async (t) => {
@@ -92,7 +116,116 @@ test("聊天 API 只将有效的完整对话传给智能体，并返回其回复
   const valid = await request("POST", "/api/chat", { messages });
   assert.deepEqual(valid, { status: 200, body: { reply: "收到" } });
 
-  const invalid = await request("POST", "/api/chat", { messages: messages.slice(0, 2) });
+  const invalid = await request("POST", "/api/chat", {
+    messages: messages.slice(0, 2),
+  });
   assert.equal(invalid.status, 400);
   assert.deepEqual(conversations, [messages]);
+});
+
+test("流式回复逐段送达，并能继续发送下一轮对话", async (t) => {
+  const firstReply = "已添加「学数学」。";
+  const { chatUrl, conversations } = await startTestApp(t, firstReply);
+  const realFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (url: RequestInfo | URL, options?: RequestInit) => {
+    assert.equal(url, "/api/chat");
+    return realFetch(chatUrl, options);
+  });
+
+  const user: ChatMessage = { role: "user", content: "添加学数学" };
+  const received: string[] = [];
+  const answer = await requestReply([user], (text) => received.push(text));
+  assert.ok(received.length > 1);
+  assert.ok(received[0].length < firstReply.length);
+  assert.equal(received.at(-1), firstReply);
+  assert.deepEqual(answer, { role: "assistant", content: firstReply });
+  const followup: ChatMessage = { role: "user", content: "查看清单" };
+  await requestReply([user, answer, followup]);
+  assert.deepEqual(conversations[1], [user, answer, followup]);
+});
+
+test("流式回复中断时保留已收到的文本，且拒绝将其作为完整回复", async (t) => {
+  const encoder = new TextEncoder();
+  const first = encoder.encode(JSON.stringify({ type: "text", text: "学数学 📚" }) + "\n");
+  const response = new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        // 连同 UTF-8 字符一起跨网络分片，验证解码能还原中文和 emoji。
+        controller.enqueue(first.slice(0, 25));
+        controller.enqueue(first.slice(25));
+        controller.close();
+      },
+    }),
+    { headers: { "Content-Type": chatStreamContentType } },
+  );
+  t.mock.method(globalThis, "fetch", async () => response);
+
+  const received: string[] = [];
+  await assert.rejects(
+    requestReply([{ role: "user", content: "看看清单" }], (text) => received.push(text)),
+    /回复在传输完成前断开/,
+  );
+  assert.deepEqual(received, ["学数学 📚"]);
+});
+
+test("等待模型的进度先抵达，随后返回步骤和流式正文", async (t) => {
+  let releaseModel!: () => void;
+  const modelGate = new Promise<void>((resolve) => {
+    releaseModel = resolve;
+  });
+  let sawWaiting!: () => void;
+  const waitingReceived = new Promise<void>((resolve) => {
+    sawWaiting = resolve;
+  });
+  const { chatUrl } = await startTestApp(t, async (reportProgress) => {
+    reportProgress?.({ text: "正在等待模型返回结果" });
+    await modelGate;
+    reportProgress?.({ text: "正在排列任务清单" });
+    return "待办清单";
+  });
+  const realFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (_url: RequestInfo | URL, options?: RequestInit) =>
+    realFetch(chatUrl, { ...options, signal: AbortSignal.timeout(3000) }),
+  );
+
+  const steps: string[] = [];
+  const chunks: string[] = [];
+  const answer = requestReply(
+    [{ role: "user", content: "看看清单" }],
+    (text) => chunks.push(text),
+    (progress) => {
+      steps.push(progress.text);
+      if (progress.text === "正在等待模型返回结果") sawWaiting();
+    },
+  );
+  try {
+    await Promise.race([waitingReceived, answer.then(() => assert.fail("正文先于进度完成"))]);
+    assert.deepEqual(steps, ["正在等待模型返回结果"]);
+    assert.deepEqual(chunks, []);
+  } finally {
+    releaseModel();
+  }
+  assert.equal((await answer).content, "待办清单");
+  assert.deepEqual(steps, ["正在等待模型返回结果", "正在排列任务清单", "正在输出结果"]);
+  assert.equal(chunks.at(-1), "待办清单");
+});
+
+test("开始发送进度后发生错误时，仍能显示服务错误", async (t) => {
+  const { chatUrl } = await startTestApp(t, async (reportProgress) => {
+    reportProgress?.({ text: "正在等待模型返回结果" });
+    throw new Error("offline test model failure");
+  });
+  t.mock.method(console, "error", () => {});
+  const realFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (_url: RequestInfo | URL, options?: RequestInit) =>
+    realFetch(chatUrl, options),
+  );
+  const steps: string[] = [];
+  await assert.rejects(
+    requestReply([{ role: "user", content: "看看清单" }], undefined, (item) =>
+      steps.push(item.text),
+    ),
+    /服务暂时无法处理请求/,
+  );
+  assert.deepEqual(steps, ["正在等待模型返回结果"]);
 });
